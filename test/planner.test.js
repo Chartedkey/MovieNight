@@ -151,10 +151,12 @@ test('удаление более поздней ночи не позволяе�
 function nightRenderer(s){
   const vm=require('node:vm'),actions=new Map(),calls=[];
   const ui={state:structuredClone(s.state),screen:'night',nightEditing:null};
-  const context=vm.createContext({ui,NightPlanner:P,document:{addEventListener(){}},render(){},
+  const context=vm.createContext({ui,NightPlanner:P,ArchiveCatalog:require('../src/archive'),
+    titleOf:P.title,filmLine:f=>P.title(f)+' ('+f.year+')',directorNames:d=>[d.name],
+    posterHtml:()=>'',diskTags:()=>'',countryLabel:x=>x,document:{addEventListener(){}},render(){},
     esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
     on:fn=>{const id=`a${actions.size}`;actions.set(id,fn);return id;},
-    call:async(method,...args)=>{calls.push([method,...args]);return structuredClone(s[method](...args));}});
+    call:async(method,...args)=>{calls.push([method,...args]);return method==='openEntry'?true:structuredClone(s[method](...args));}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../renderer/night-ui.js'),'utf8'),context);
   return {ui,calls,html:expression=>vm.runInContext(expression,context),click:async(html,label)=>{
     const button=[...html.matchAll(/<button\b[^>]*data-a="([^"]+)"[^>]*>([^<]*)<\/button>/g)].find(m=>m[2]===label);
@@ -238,4 +240,49 @@ test('renderer сохраняет отказы и сообщение при ис
   await r.html('nGenerate(0)');assert.deepEqual(r.ui.nightEdit.rejectedFilms,['m5']);assert.match(r.ui.nightMessage,/уже отклонены/);assert.equal(r.ui.nightBusy,false);assert.equal(r.html('nSelect(null,0).length'),0);
   await r.html('nGenerate(0)');assert.deepEqual(r.ui.nightEdit.rejectedFilms,['m5']);assert.match(r.ui.nightMessage,/уже отклонены/);
   await r.html('nReset()');assert.equal(r.ui.nightEdit.rejectedFilms,undefined);assert.equal(r.ui.nightMessage,null);
+});
+
+test('отклонённый фильм можно вернуть через список или поиск, сохранив черновик',async t=>{
+  const s=svc(),c=config(2);
+  t.after(()=>fs.rmSync(s.dir,{recursive:true,force:true}));
+  c.slots[0]={...c.slots[0],film:'m3',locked:true};
+  c.slots[1].director='2';c.rejectedFilms=['m1','m2'];
+  s.saveNightDraft(c);
+  const r=nightRenderer(s);
+  await r.click(r.html('night()'),'Не предлагать в этой ночи · 2');
+  assert.match(r.html('nightModal()'),/Фильм 1.*Фильм 2/);
+  const fail=t.mock.method(s,'save',()=>{throw Error('disk full');});
+  await assert.rejects(r.click(r.html('nightModal()'),'Вернуть в подбор'),/disk full/);
+  assert.deepEqual(s.state.nightDraft,c);
+  assert.match(r.html('nightModal()'),/Фильм 1.*Фильм 2/);
+  fail.mock.restore();
+  await r.click(r.html('nightModal()'),'Вернуть в подбор');
+  assert.deepEqual(new Service({dir:s.dir}).state.nightDraft,{...c,rejectedFilms:['m2']});
+  r.ui.modal={type:'night-choose',index:1,query:'Фильм 2'};
+  assert.match(r.html('nightModal()'),/Уже отклонён для этой ночи/);
+  await r.click(r.html('nightModal()'),'Вернуть в подбор');
+  assert.match(r.html('nightModal()'),/Подходят для этого места: 1/);
+  assert.equal(r.ui.modal.query,'Фильм 2');
+  assert.deepEqual(s.state.nightDraft,{...c,rejectedFilms:[]});
+});
+
+test('показать в папке открывает единственную доступную копию или предлагает выбрать путь',async t=>{
+  const s=svc(),c=config(1);
+  t.after(()=>fs.rmSync(s.dir,{recursive:true,force:true}));
+  c.slots[0].film='m5';s.saveNightDraft(c);
+  s.state.folders=[{path:'/archive',role:'archive'},{path:'/offline',status:'offline'}];
+  s.state.files.b={...s.state.files.a,id:'b',path:'/archive/b.mkv',role:'normal'};
+  s.state.files.c={...s.state.files.a,id:'c',path:'/offline/c.mkv',role:'normal'};
+  const r=nightRenderer(s);
+  await r.click(r.html('night()'),'Показать в папке');
+  assert.deepEqual(r.calls,[['openEntry','a']]);
+  r.ui.state.files.d={...r.ui.state.files.a,id:'d',path:'/local/d.mkv',role:'normal'};
+  await r.click(r.html('night()'),'Показать в папке');
+  const html=r.html('nightModal()');
+  assert.match(html,/\/films\/a\.mkv/);assert.match(html,/\/local\/d\.mkv/);
+  assert.doesNotMatch(html,/\/offline\/|\/archive\//);
+  await r.click(html,'Показать эту копию');
+  assert.deepEqual(r.calls,[['openEntry','a'],['openEntry','a']]);
+  delete r.ui.state.files.a;delete r.ui.state.files.d;
+  assert.doesNotMatch(r.html('night()'),/>Показать в папке</);
 });
