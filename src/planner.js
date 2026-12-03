@@ -42,6 +42,20 @@
     attentionUnknown:'Не задана ваша отметка внимания', attention:'Требует больше внимания, чем выбрано сегодня',
   };
   const FILTER_FIELD = {availability:'availability',runtime:'limit',countriesUnknown:'region',region:'region',country:'country',genre:'genre',style:'genre',weightUnknown:'weight',weight:'weight',attentionUnknown:'attention',attention:'attention'};
+  function filmRuntime(film, healthy) {
+    const durations=healthy.map(entry=>entry.duration).filter(n=>Number.isFinite(n)&&n>0);
+    return film.nightTags?.runtime||(durations.length?Math.max(...durations):film.runtime)||0;
+  }
+  function filmReasons(state, film, isNear, copies, healthy) {
+    const source=isNear?'Из ближайших':film.status==='queue'?'Из активной очереди':
+      ['watched','dropped'].includes(film.status)?'Разрешён пересмотр':'Из библиотеки';
+    const availability=healthy.length?'Есть на доступном диске':copies.length?'Наличие нужно проверить':
+      state.allConnected?'Нужно скачать':'На подключённых дисках не найден';
+    const reasons=[source,availability];
+    if(state.directors?.[film.dir]?.fav)reasons.push('Любимый режиссёр');
+    if(film.wish)reasons.push('Отмечен «Хочу»');
+    return reasons;
+  }
   function collectCandidates(state,c,s,onlyKey=null) {
     const near = new Set((state.near||[]).flatMap(e=>e.ids));
     const byFilm=new Map();for(const e of Object.values(state.files||{})){if(e.state==='linked'){if(!byFilm.has(e.filmKey))byFilm.set(e.filmKey,[]);byFilm.get(e.filmKey).push(e);}}
@@ -61,8 +75,7 @@
       const rejected=[];
       const copies=byFilm.get(f.key)||[],healthy=copies.filter(e=>fileIsAvailable(state,e));
       if(c.availability==='only'&&!healthy.length)rejected.push('availability');
-      const durations=healthy.map(e=>e.duration).filter(n=>Number.isFinite(n)&&n>0);
-      const runtime=f.nightTags?.runtime|| (durations.length?Math.max(...durations):f.runtime)||0;
+      const runtime=filmRuntime(f,healthy);
       if(c.limit&&!runtime)rejected.push('runtime');
       if(s.region!=='any'||s.country!=='any'){
         const countries=(f.countryCodes?.length?f.countryCodes:f.countries||[]).map(codeOf);
@@ -88,8 +101,7 @@
         if(fields.size===1){const field=[...fields][0];fixable[field]=(fixable[field]||0)+1;}
         return [];
       }
-      const reasons=[isNear?'Из ближайших':f.status==='queue'?'Из активной очереди':reviewed?'Разрешён пересмотр':'Из библиотеки',healthy.length?'Есть на доступном диске':copies.length?'Наличие нужно проверить':state.allConnected?'Нужно скачать':'На подключённых дисках не найден'];
-      if(dir?.fav)reasons.push('Любимый режиссёр');if(f.wish)reasons.push('Отмечен «Хочу»');
+      const reasons=filmReasons(state,f,isNear,copies,healthy);
       return [{key:f.key,runtime,available:!!healthy.length,copies:copies.map(e=>e.id),near:isNear,dirs:(f.directorIds?.length?f.directorIds:[f.dir]).filter(d=>d!==null&&d!==undefined),reasons,score:(healthy.length?100:0)+(f.status==='queue'?18:0)+(c.source==='nearfirst'&&isNear?32:0)+(f.wish?12:0)}];
     });
     return {rows,total,scope,base,excluded,fixable};
@@ -161,6 +173,6 @@
     }
     c.slots.forEach((s,i)=>s.film=best[i]);return {ok:true,config:c,...check(state,c),bounded};
   }
-  const api={GENRES,REGIONS,codeOf,fileIsAvailable,defaults,slot,validate,candidates,analyzeCandidates,explainFilm,check,generate,title};
+  const api={GENRES,REGIONS,codeOf,fileIsAvailable,filmRuntime,filmReasons,defaults,slot,validate,candidates,analyzeCandidates,explainFilm,check,generate,title};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.NightPlanner=api;
 })(globalThis);

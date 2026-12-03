@@ -150,10 +150,10 @@ test('удаление более поздней ночи не позволяе�
 
 function nightRenderer(s){
   const vm=require('node:vm'),actions=new Map(),calls=[];
-  const ui={state:structuredClone(s.state),screen:'night',nightEditing:null};
+  const ui={state:structuredClone(s.state),files:new Map(),screen:'night',nightEditing:null};
   const context=vm.createContext({ui,NightPlanner:P,ArchiveCatalog:require('../src/archive'),
     titleOf:P.title,filmLine:f=>P.title(f)+' ('+f.year+')',directorNames:d=>[d.name],
-    posterHtml:()=>'',diskTags:()=>'',countryLabel:x=>x,document:{addEventListener(){}},render(){},
+    posterHtml:poster=>poster||'',diskTags:f=>ui.files.get(f.key)?.[0]?.subs?.langs.join(', ')||'',countryLabel:x=>x,document:{addEventListener(){}},render(){},
     esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
     on:fn=>{const id=`a${actions.size}`;actions.set(id,fn);return id;},
     call:async(method,...args)=>{calls.push([method,...args]);return method==='openEntry'?true:structuredClone(s[method](...args));}});
@@ -246,24 +246,32 @@ test('отклонённый фильм можно вернуть через с�
   const s=svc(),c=config(2);
   t.after(()=>fs.rmSync(s.dir,{recursive:true,force:true}));
   c.slots[0]={...c.slots[0],film:'m3',locked:true};
-  c.slots[1].director='2';c.rejectedFilms=['m1','m2'];
+  c.slots[1].director='2';c.rejectedFilms=['m1','m2','m5'];
+  s.state.films.m5.poster='/test-poster.jpg';
+  s.state.files.a.subs={state:'other',langs:['spa','eng']};
   s.saveNightDraft(c);
   const r=nightRenderer(s);
-  await r.click(r.html('night()'),'Не предлагать в этой ночи · 2');
-  assert.match(r.html('nightModal()'),/Фильм 1.*Фильм 2/);
+  r.ui.files.set('m5',[r.ui.state.files.a]);
+  await r.click(r.html('night()'),'Не предлагать в этой ночи · 3');
+  const rejected=r.html('nightModal()');
+  assert.match(rejected,/test-poster\.jpg/);
+  assert.match(rejected,/Режиссёр 5 · 88 мин \(1 ч 28 мин\)/);
+  assert.match(rejected,/spa, eng/);
+  assert.match(rejected,/Есть на доступном диске/);
+  assert.match(r.html('nightModal()'),/Фильм 1[\s\S]*Фильм 2/);
   const fail=t.mock.method(s,'save',()=>{throw Error('disk full');});
   await assert.rejects(r.click(r.html('nightModal()'),'Вернуть в подбор'),/disk full/);
   assert.deepEqual(s.state.nightDraft,c);
-  assert.match(r.html('nightModal()'),/Фильм 1.*Фильм 2/);
+  assert.match(r.html('nightModal()'),/Фильм 1[\s\S]*Фильм 2/);
   fail.mock.restore();
   await r.click(r.html('nightModal()'),'Вернуть в подбор');
-  assert.deepEqual(new Service({dir:s.dir}).state.nightDraft,{...c,rejectedFilms:['m2']});
+  assert.deepEqual(new Service({dir:s.dir}).state.nightDraft,{...c,rejectedFilms:['m2','m5']});
   r.ui.modal={type:'night-choose',index:1,query:'Фильм 2'};
   assert.match(r.html('nightModal()'),/Уже отклонён для этой ночи/);
   await r.click(r.html('nightModal()'),'Вернуть в подбор');
   assert.match(r.html('nightModal()'),/Подходят для этого места: 1/);
   assert.equal(r.ui.modal.query,'Фильм 2');
-  assert.deepEqual(s.state.nightDraft,{...c,rejectedFilms:[]});
+  assert.deepEqual(s.state.nightDraft,{...c,rejectedFilms:['m5']});
 });
 
 test('показать в папке открывает единственную доступную копию или предлагает выбрать путь',async t=>{
