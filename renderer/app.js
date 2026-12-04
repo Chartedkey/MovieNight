@@ -45,6 +45,21 @@ function say(text, action = null) { ui.toastAction = action; ui.toast = text; re
 async function refresh() { ui.state = await call('getState'); render(); }
 async function doState(method, ...args) { const r = await call(method, ...args); ui.state = r.state || r; ui.menu = null; render(); return r; }
 
+function restoreLibraryButton() {
+  return `<button class="btn" data-a="${on(()=>call('restoreLibraryBackup'))}">Восстановить из копии</button>`;
+}
+
+function libraryBackupScreen() {
+  return `<div class="head"><h1>Резервная копия</h1></div>
+    <section class="card">
+      <p>Копия сохраняет библиотеку, оценки, просмотры, списки, планы ночей и привязки к файлам. Фильмы и ключ TMDB в неё не входят.</p>
+      <div class="row"><button class="btn primary" data-a="${on(async()=>{
+        const destination=await call('exportLibraryBackup');
+        if(destination)say('Копия сохранена: '+destination);
+      })}">Сделать резервную копию</button>${restoreLibraryButton()}</div>
+    </section>`;
+}
+
 function screenGate() {
   const s = ui.state;
   if (!ui.hasKey) return setupKey();
@@ -60,11 +75,11 @@ function setupKey() {
     ui.error = null; ui.busy = true; render();
     try { await bridge.call('setKey', v); ui.hasKey = true; } catch (e) { ui.error = String(e.message || e).replace(/^.*?Error: /, ''); }
     ui.busy = false; render();
-  })}" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Проверяю…' : 'Проверить и сохранить'}</button></div>`;
+  })}" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Проверяю…' : 'Проверить и сохранить'}</button>${restoreLibraryButton()}</div>`;
 }
 
 function setupSeed() {
-  return `<div class="center"><img class="logo" src="logo.png" alt="Movie Night"><h1>Загрузим твой список</h1><div class="sub">Выбери файл movie-night-seed.json. В нём фильмы из таблицы и список на ближайший просмотр. Отметки из таблицы не используются.</div><button class="btn primary" data-a="${on(async () => { if (await call('pickSeed')) { await refresh(); startImport(); } })}">Выбрать файл</button></div>`;
+  return `<div class="center"><img class="logo" src="logo.png" alt="Movie Night"><h1>Загрузим твой список</h1><div class="sub">Выбери файл movie-night-seed.json. В нём фильмы из таблицы и список на ближайший просмотр. Отметки из таблицы не используются.</div><button class="btn primary" data-a="${on(async () => { if (await call('pickSeed')) { await refresh(); startImport(); } })}">Выбрать файл</button>${restoreLibraryButton()}</div>`;
 }
 
 async function startImport() {
@@ -94,7 +109,7 @@ function navHtml() {
   const films = Object.values(s.films);
   const review = ui.review.length;
   const pending = films.filter((f) => f.pending || f.moveTask).length + (s.nights||[]).reduce((sum,n)=>sum+n.slots.filter(x=>!x.result).length,0);
-  const items = [['library', 'Библиотека', 0], ...(review ? [['review', 'Спорные строки', review]] : []), ['near', 'Ближайшие', s.near.length], ['wishlist', 'Хочу посмотреть', wishList().length], ['rewatch', 'Пересмотреть', films.filter((f) => f.rewatch).length], ['morning', 'Утренний разбор', pending], ['download', 'Скачать', downloadList().length], ['disks', 'Диски', allEntries().filter((e) => e.state === 'orphan').length + Object.keys(s.lost || {}).length], ['night', 'Собрать ночь', 0]];
+  const items = [['library', 'Библиотека', 0], ...(review ? [['review', 'Спорные строки', review]] : []), ['near', 'Ближайшие', s.near.length], ['wishlist', 'Хочу посмотреть', wishList().length], ['rewatch', 'Пересмотреть', films.filter((f) => f.rewatch).length], ['morning', 'Утренний разбор', pending], ['download', 'Скачать', downloadList().length], ['disks', 'Диски', allEntries().filter((e) => e.state === 'orphan').length + Object.keys(s.lost || {}).length], ['night', 'Собрать ночь', 0], ['backup', 'Резервная копия', 0]];
   return `<nav class="side" aria-label="Разделы"><img class="logo" src="logo.png" alt="Movie Night">${items.map((n) => `<button class="nav ${ui.screen === n[0] ? 'on' : ''}" ${n[3] ? 'disabled title="Следующий этап"' : ''} data-a="${on(async () => { ui.screen = n[0]; if (n[0] === 'review') ui.review = await call('reviewList'); render(); if (n[0] === 'review') loadCandInfo(); if (n[0] === 'disks') loadDiskExtras(); })}"><span>${n[1]}</span>${n[2] ? `<span class="badge">${n[2]}</span>` : n[3] ? '<span class="sub" style="font-size:11px">скоро</span>' : ''}</button>`).join('')}<div class="ver">Версия ${esc(ui.version)}${ui.update ? `<br>${ui.update.state === 'ready' ? `<button class="mini on" data-a="${on(() => call('installUpdate'))}">Установить ${esc(ui.update.version)}</button>` : `Загружается ${esc(ui.update.version)}`}` : ''}</div></nav>`;
 }
 
@@ -669,7 +684,7 @@ function renderInner() {
   let html;
   if (gate) html = `<div class="main">${gate}</div>`;
   else {
-    const screens = { library, near, wishlist, rewatch, morning, review, download, disks, night, 'night-prep': nightPrep };
+    const screens = { library, near, wishlist, rewatch, morning, review, download, disks, night, 'night-prep': nightPrep, backup: libraryBackupScreen };
     html = navHtml() + `<main class="main">${(screens[ui.screen] || library)()}</main>`;
   }
   const mdl = ui.modal?.type==='film-correction'?filmCorrectionModal():ui.modal && ui.modal.type.startsWith('night-') ? nightModal() : ui.modal && ui.modal.type === 'rename' ? renameModal() : modal();

@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { autoUpdater } = require('electron-updater');
 const { Service } = require('../src/service');
+const { writeBackup, readBackup, restoreBackup } = require('../src/library-backup');
 const { createTmdb } = require('../src/tmdb');
 
 let win;
@@ -49,6 +50,21 @@ const makeTmdb = (key) => createTmdb({ key, fetchImpl: (url, opts) => net.fetch(
 const SERVICE_METHODS = new Set(['rejectFilmCorrection', 'searchFilmCorrection', 'previewFilmCorrection', 'applyFilmCorrection', 'checkArchive', 'resolveArchiveEntry', 'confirmArchiveMissing', 'stopArchiveCheck', 'resetNightDraft', 'saveNightDraft', 'generateNight', 'saveNightTemplate', 'removeNightTemplate', 'setNightTags', 'approveNight', 'removeNight', 'reviseNight', 'setNightTask', 'setNightResult', 'rateNight', 'setRenamePreference', 'getState', 'loadSeed', 'runImport', 'stopImport', 'progress', 'reviewList', 'resolveItem', 'skipItem', 'searchForReview', 'directorFilms', 'addFolder', 'removeFolder', 'setFolderRole', 'setAllConnected', 'scanAll', 'updateFolderPath', 'confirmLost', 'chooseEntryFilm', 'addEntryFilm', 'ignoreEntry', 'unignoreEntry', 'unlinkEntry', 'entryIsFilm', 'excludeSeriesFolder', 'keepOnDisk', 'duplicateOk', 'duplicates', 'renamePlan', 'applyRename', 'undoRename', 'candidateInfo', 'rescueReview', 'setFilmStatus', 'rate', 'toggleRewatch', 'finishReview', 'setTitle', 'setLibrarySort', 'saveDirectorNameDraft', 'discardDirectorNameDraft', 'rebaseDirectorNameDraft', 'applyDirectorNames', 'undoDirectorNames', 'suggestDirectorNames', 'setDirectorName', 'refreshDirectorNames', 'toggleFav', 'ban', 'setWish', 'addWish', 'addNear', 'removeNear', 'moveNear', 'filmography', 'markFilm', 'finishMarkup', 'chooseNext', 'searchAdd', 'addFilm', 'addDirector']);
 for (const method of ['previewNightTransfer', 'executeNightTransfer', 'getNightTransferProgress', 'cancelNightTransfer', 'recoverNightTransfer', 'dismissNightTransfer']) SERVICE_METHODS.add(method);
 
+const BACKUP_FILTERS = [{ name: 'Резервная копия Movie Night', extensions: ['json'] }];
+const backupMethods = new Set(['exportLibraryBackup', 'restoreLibraryBackup']);
+const backupReadMethods = new Set(['getState', 'version', 'hasKey', 'getNightTransferProgress', 'reviewList', 'progress']);
+let pendingRequests = 0;
+let backupBusy = false;
+
+function checkBackupDestination(destination) {
+  const profile = fs.realpathSync(app.getPath('userData'));
+  const parent = fs.realpathSync(path.dirname(destination));
+  const relative = path.relative(profile, parent);
+  if (!relative || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))) {
+    throw Error('Выбери папку вне папки данных Movie Night.');
+  }
+}
+
 const local = {
   async hasKey() { return !!service.tmdb; },
   async setKey(key) {
@@ -57,6 +73,47 @@ const local = {
     await t.ping();
     writeKey(clean);
     service.tmdb = t;
+    return true;
+  },
+  async exportLibraryBackup() {
+    const date = new Date().toISOString().slice(0, 10);
+    const selection = await dialog.showSaveDialog(win, {
+      title: 'Сохранить резервную копию библиотеки',
+      defaultPath: path.join(app.getPath('documents'), `Movie-Night-backup-${date}.json`),
+      filters: BACKUP_FILTERS,
+    });
+    if (selection.canceled) return null;
+    checkBackupDestination(selection.filePath);
+    writeBackup(selection.filePath, service.state);
+    return selection.filePath;
+  },
+  async restoreLibraryBackup() {
+    const selection = await dialog.showOpenDialog(win, {
+      title: 'Выбери резервную копию библиотеки',
+      filters: BACKUP_FILTERS,
+      properties: ['openFile'],
+    });
+    if (selection.canceled) return null;
+    const source = selection.filePaths[0];
+    const backup = readBackup(source);
+    const confirmation = await dialog.showMessageBox(win, {
+      type: 'warning',
+      title: 'Восстановление библиотеки',
+      message: 'Заменить текущую библиотеку данными из этой копии?',
+      detail: `${source}\nФильмов в копии: ${Object.keys(backup.library.films).length}.\nТекущая библиотека будет сохранена отдельной копией перед заменой.`,
+      buttons: ['Отмена', 'Восстановить'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (confirmation.response !== 1) return null;
+    const safetyCopy = restoreBackup(service, backup);
+    await dialog.showMessageBox(win, {
+      type: 'info',
+      title: 'Библиотека восстановлена',
+      message: 'Библиотека восстановлена',
+      detail: `Копия прежней библиотеки сохранена здесь:\n${safetyCopy}`,
+    });
+    win.reload();
     return true;
   },
   async pickSeed() {
@@ -115,9 +172,26 @@ app.whenReady().then(() => {
   ipcMain.handle('api', async (_e, method, args) => {
     if(service.archiveChecking&&!['getState','stopArchiveCheck','version','logPath','hasKey'].includes(method))throw Error('Дождись завершения проверки резервного NAS.');
     if (service.transferBusy && !['getState', 'hasKey', 'reviewList', 'progress', 'getNightTransferProgress', 'cancelNightTransfer', 'openEntry', 'version', 'logPath'].includes(method)) throw new Error('Дождись завершения переноса. Другие изменения временно недоступны.');
-    if (local[method]) return local[method](...args);
-    if (SERVICE_METHODS.has(method)) return service[method](...args);
-    throw new Error(`Неизвестный метод: ${method}`);
+    if (backupMethods.has(method)) {
+      if (backupBusy || pendingRequests || service.running || service.scanning || service.transferBusy || service.archiveChecking) {
+        throw Error('Дождись завершения текущей операции и попробуй снова.');
+      }
+      backupBusy = true;
+      try {
+        return await local[method]();
+      } finally {
+        backupBusy = false;
+      }
+    }
+    if (backupBusy && !backupReadMethods.has(method)) throw Error('Дождись завершения работы с резервной копией.');
+    pendingRequests++;
+    try {
+      if (Object.hasOwn(local, method)) return await local[method](...args);
+      if (SERVICE_METHODS.has(method)) return await service[method](...args);
+      throw new Error(`Неизвестный метод: ${method}`);
+    } finally {
+      pendingRequests--;
+    }
   });
 
   win = new BrowserWindow({

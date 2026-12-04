@@ -155,6 +155,8 @@ function nightRenderer(s){
     titleOf:P.title,filmLine:f=>P.title(f)+' ('+f.year+')',directorNames:d=>[d.name],
     posterHtml:poster=>poster||'',diskTags:f=>ui.files.get(f.key)?.[0]?.subs?.langs.join(', ')||'',countryLabel:x=>x,document:{addEventListener(){}},render(){},
     esc:value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),
+    doState:async(method,...args)=>{calls.push([method,...args]);ui.state=structuredClone(s[method](...args));},
+    say(){},
     on:fn=>{const id=`a${actions.size}`;actions.set(id,fn);return id;},
     call:async(method,...args)=>{calls.push([method,...args]);return method==='openEntry'?true:structuredClone(s[method](...args));}});
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../renderer/night-ui.js'),'utf8'),context);
@@ -293,4 +295,23 @@ test('показать в папке открывает единственную
   assert.deepEqual(r.calls,[['openEntry','a'],['openEntry','a']]);
   delete r.ui.state.files.a;delete r.ui.state.files.d;
   assert.doesNotMatch(r.html('night()'),/>Показать в папке</);
+});
+
+test('в ближайшие из подбора и поиска: сохраняется список, а черновик и очередь прежние',async t=>{
+  const s=svc(),c=config(1);
+  t.after(()=>fs.rmSync(s.dir,{recursive:true,force:true}));
+  c.slots[0]={...c.slots[0],film:'m5',locked:true,source:'rest'};
+  s.saveNightDraft(c);
+  const r=nightRenderer(s);
+  const before=structuredClone(s.state.films);
+  await r.click(r.html('night()'),'В ближайшие');
+  assert.match(r.html('night()'),/disabled>Уже в ближайших/);
+  r.ui.modal={type:'night-choose',index:0,query:'Фильм 6'};
+  await r.click(r.html('nightModal()'),'В ближайшие');
+  assert.equal(r.ui.modal.query,'Фильм 6');
+  assert.match(r.html('nightModal()'),/disabled>Уже в ближайших/);
+  const restored=new Service({dir:s.dir});
+  assert.deepEqual(restored.state.nightDraft,c);
+  assert.deepEqual(restored.state.films,before);
+  for(const key of ['m5','m6'])assert.equal(restored.state.near.filter(entry=>entry.ids.includes(key)).length,1);
 });

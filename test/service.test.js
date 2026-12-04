@@ -402,3 +402,54 @@ test('редактор имён: предпросмотр и автосохра�
   assert.throws(()=>s.saveDirectorNameDraft(10,{...first,surname:first.surname}),/Черновик или имя уже изменились/);
   assert.equal(JSON.stringify(s.state),before);applyNames(s,[10]);assert.equal(s.state.directors[10].name,'Новый вариант');
 });
+
+test('резервная копия восстанавливает библиотеку на чистой установке и сохраняет прежнюю базу', t => {
+  const { writeBackup, readBackup, restoreBackup } = require('../src/library-backup');
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const original = new Service({ dir: path.join(root, 'original') });
+  original.state.films.m1 = { key: 'm1', tmdbId: 1, userTitle: 'Личное название', rating: 9, watched: [{ date: '2026-01-01' }] };
+  original.state.directors[10] = { id: 10, name: 'Личное имя' };
+  original.state.near = [{ key: 'n1', ids: ['m1'] }];
+  original.state.files = { film: { path: '/films/test.mkv', filmKey: 'm1', state: 'linked' } };
+  original.state.nightDraft = { ...require('../src/planner').defaults(), rejectedFilms: ['m1'] };
+  fs.writeFileSync(path.join(original.dir, 'tmdb.key'), 'sample-private-key');
+  const file = path.join(root, 'backup.json');
+  writeBackup(file, original.state);
+  assert(!fs.readFileSync(file, 'utf8').includes('sample-private-key'));
+  const restored = new Service({ dir: path.join(root, 'new') });
+  const previous = structuredClone(restored.state);
+  restored.transferPlans = new Map([['old', {}]]);
+  const safetyCopy = restoreBackup(restored, readBackup(file));
+  assert.deepStrictEqual(readBackup(safetyCopy).library, previous);
+  assert.deepStrictEqual(new Service({ dir: restored.dir }).state, original.state);
+  assert.strictEqual(restored.transferPlans.size, 0);
+});
+
+test('повреждённая или неподдерживаемая копия отклоняется, ошибка записи сохраняет старую базу', t => {
+  const { writeBackup, readBackup, restoreBackup } = require('../src/library-backup');
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const service = new Service({ dir: root });
+  service.save();
+  const previous = structuredClone(service.state);
+  const file = path.join(root, 'export.json');
+  const incoming = { ...previous, films: { m1: { userTitle: 'Фильм' } } };
+  writeBackup(file, incoming);
+  const copy = readBackup(file);
+  for (const [invalid, message] of [
+    [{ ...copy, version: 99 }, /поддерживаемой версии/],
+    [{ ...copy, library: { ...incoming, films: {} } }, /Контрольная сумма/],
+    [{ items: [], near: [] }, /резервную копию/],
+  ]) {
+    fs.writeFileSync(file, JSON.stringify(invalid));
+    assert.throws(() => readBackup(file), message);
+  }
+  service.state.nightTransfers = [{ status: 'needs-recovery' }];
+  assert.throws(() => restoreBackup(service, copy), /незавершённый перенос/);
+  service.state = structuredClone(previous);
+  t.mock.method(service, 'save', () => { throw Error('disk full'); });
+  assert.throws(() => restoreBackup(service, copy), /disk full/);
+  assert.deepStrictEqual(service.state, previous);
+  assert.deepStrictEqual(new Service({ dir: root }).state, previous);
+});
