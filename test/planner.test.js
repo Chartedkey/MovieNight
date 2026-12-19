@@ -96,7 +96,7 @@ test('удаление разобранной ночи сохраняет про
   s.state.files.local={id:'local',path:file,filmKey:'m1',state:'linked'};
   s.state.nightTransfers=[{id:'done',nid:id,status:'completed',source:file,target:file},{id:'closed',nid:id,status:'dismissed'}];s.save();
   const before=structuredClone(s.state);s.removeNight(id,true);
-  const expected={...before,nights:[],activeNight:null};assert.deepEqual(s.state,expected);
+  const expected={...before,nights:[],activeNight:null};delete expected.morningPicks;assert.deepEqual(s.state,expected);
   assert.deepEqual(new Service({dir:s.dir}).state,expected);
   assert.equal(fs.readFileSync(file,'utf8'),'movie bytes');assert.equal(fs.readFileSync(sub,'utf8'),'subtitle bytes');
   assert.equal(s.state.films.m1.watched[0].nightId,id);assert.equal(s.state.films.m1.rating,8);assert.equal(s.state.films.m2.rating,6);assert.equal(s.state.films.m3.status,'queue');
@@ -314,4 +314,32 @@ test('в ближайшие из подбора и поиска: сохраня�
   assert.deepEqual(restored.state.nightDraft,c);
   assert.deepEqual(restored.state.films,before);
   for(const key of ['m5','m6'])assert.equal(restored.state.near.filter(entry=>entry.ids.includes(key)).length,1);
+});
+
+test('подсказки появляются после последнего результата и сбрасываются при отмене и удалении',()=>{
+  const s=svc(),c=config(2);
+  c.slots[0].film='m1';c.slots[1].film='m2';
+  const {nightId}=s.approveNight(c,'2026-11-04');
+  s.setNightResult(nightId,0,'watched');
+  assert.equal(s.state.morningPicks,undefined);
+  s.setNightResult(nightId,1,'skipped');
+  assert.equal(new Service({dir:s.dir}).state.morningPicks.nightId,nightId);
+  s.setNightResult(nightId,1,null);
+  assert.equal(s.state.morningPicks?.nightId,undefined);
+  s.setNightResult(nightId,1,'dropped');
+  s.removeNight(nightId,true);
+  assert.equal(s.state.morningPicks,undefined);
+});
+
+test('отдельные оценки объединяются до конца разбора, закрытие сохраняется до следующего просмотра',()=>{
+  const s=svc();
+  s.setFilmStatus('m1','watched');s.setFilmStatus('m2','watched');s.setFilmStatus('m3','dropped');
+  s.finishReview('m1');
+  const r=new Service({dir:s.dir});
+  r.finishReview('m2');r.finishReview('m3');
+  assert.deepEqual(r.state.morningPicks,{keys:['m1','m2'],collecting:false});
+  r.dismissMorningPicks();
+  assert.equal(new Service({dir:s.dir}).state.morningPicks,undefined);
+  r.setFilmStatus('m4','watched');r.finishReview('m4');
+  assert.deepEqual(r.state.morningPicks.keys,['m4']);
 });

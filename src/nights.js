@@ -34,6 +34,11 @@ const nightMethods={
     if((this.state.nightTransfers||[]).some(j=>j.nid===nid&&!['completed','dismissed'].includes(j.status)))throw Error('Сначала восстанови исходник и закрой незавершённый перенос в подготовке этой ночи.');
     const previous=this.state;
     this.state={...previous,nights:previous.nights.filter(n=>n.id!==nid)};
+    if(previous.morningPicks?.nightId===nid){
+      const {keys,collecting}=previous.morningPicks;
+      if(keys?.length)this.state.morningPicks={keys,collecting};
+      else delete this.state.morningPicks;
+    }
     if(this.state.activeNight===nid)this.state.activeNight=null;
     if(this.state.nightDraft?.editingNightId===nid){this.state.nightDraft=clone(this.state.nightDraft);delete this.state.nightDraft.editingNightId;}
     try{this.save();}catch(e){this.state=previous;throw e;}
@@ -59,6 +64,12 @@ const nightMethods={
     if(['watched','dropped'].includes(result)){
       slot.before={status:f.status,pending:!!f.pending,rating:f.rating??null,near:this.state.near.flatMap((e,i)=>e.ids.includes(f.key)?[{entry:clone(e),index:i}]:[])};
       f.status=result;f.pending=slot.before.pending;f.watched=f.watched||[];f.watched.push({date:n.date,result,nightId:nid,slot:index});this.dropNear(f.key);
+    }
+    const batch = this.state.morningPicks?.collecting ? this.state.morningPicks : {};
+    if(n.slots.every(s=>s.result)){
+      this.state.morningPicks={...batch,nightId:nid,collecting:Object.values(this.state.films).some(f=>f.pending)};
+    }else if(this.state.morningPicks?.nightId===nid){
+      delete this.state.morningPicks.nightId;
     }
     if(changesFilm){this.afterQueueChange(f.dir);this.refreshTasks();}this.save();return this.state;
   },

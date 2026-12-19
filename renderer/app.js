@@ -185,11 +185,55 @@ function rewatch() {
   return `<div class="head"><div><h1>Пересмотреть</h1><div class="sub">Фильмы, к которым хочется вернуться.</div></div></div><div class="list">${list.map((f) => filmRow(f, `<button class="mini" data-a="${on(() => doState('toggleRewatch', f.key))}">Убрать</button>`)).join('') || '<div class="card sub">Пока пусто. Добавить можно через правую кнопку или в утреннем разборе.</div>'}</div>`;
 }
 
+function availableForMorning(f) {
+  return ['candidate', 'disk', 'queue', 'reserve'].includes(f.status);
+}
+
+function morningSuggestions() {
+  const { morningPicks: picks, nights, films, directors } = ui.state;
+  if (!picks) return '';
+  const night = nights?.find(n => n.id === picks.nightId);
+  const slots = night ? night.slots.filter(s => s.result === 'watched') : [];
+  for (const key of picks.keys || []) {
+    if (films[key]?.status === 'watched') slots.push({ key });
+  }
+  const groups = new Map();
+  for (const slot of slots) {
+    const f = films[slot.key];
+    const d = directors[f?.dir];
+    if (!f || !d || d.banned) continue;
+    if (!groups.has(f.dir)) groups.set(f.dir, { id: f.dir, d, titles: new Set(), score: -1, count: 0 });
+    const group = groups.get(f.dir);
+    group.titles.add(titleOf(f));
+    const score = slot.rating ?? f.rating ?? 0;
+    if (score > group.score) {
+      group.score = score;
+      group.poster = f.poster;
+    }
+  }
+  if (!groups.size) return '';
+  for (const f of Object.values(films)) {
+    if (groups.has(f.dir) && availableForMorning(f)) groups.get(f.dir).count++;
+  }
+  const rows = [...groups.values()].sort((a,b) => b.score - a.score).map(({ id, d, poster, titles, count }) => {
+    const known = d.marked && d.filmographyLoaded;
+    if (known && !count) return '';
+    const label = known ? `Ещё не просмотрено: ${count}` : 'Фильмография';
+    return `<div class="film"><div class="fwrap">${poster ? posterHtml(poster) : ''}
+      <div style="overflow-wrap:anywhere"><div class="ftitle">${esc(d.name)}</div>
+      <div class="fmeta">${[...titles].map(t => '«' + esc(t) + '»').join(', ')}</div></div></div>
+      <div class="row"><span class="sub">${label}</span><button class="mini" style="color:var(--gold)" aria-label="Выбрать фильм · ${esc(d.name)}" data-a="${on(() => openMarkup(id, 'morning-films'))}">Выбрать фильм →</button></div></div>`;
+  }).join('');
+  return rows ? `<section class="card"><div class="row between"><h2>Что посмотрим дальше?</h2>
+    <button class="mini" aria-label="Скрыть рекомендации" data-a="${on(() => doState('dismissMorningPicks'))}">×</button></div>
+    <div class="list">${rows}</div></section>` : '';
+}
+
 function morning() {
   const planned = new Set((ui.state.nights || []).filter(n=>n.slots.some(s=>!s.result)).flatMap(n => n.slots.map(s => s.key)));
   const list = Object.values(ui.state.films).filter((f) => f.pending || f.moveTask);
   const todayFilms = allEntries().filter((e) => !planned.has(e.filmKey) && e.role === 'today' && e.state === 'linked' && e.filmKey && ['queue', 'reserve', 'candidate'].includes((ui.state.films[e.filmKey] || {}).status)).map((e) => ui.state.films[e.filmKey]);
-  const status = async (f, st) => { const r = await doState('setFilmStatus', f.key, st); if (r.askDirector != null) openDirector(r.askDirector); };
+  const status = (f, st) => doState('setFilmStatus', f.key, st);
   const today = todayFilms.length ? `<section class="card"><h2>Лежит в папке «Сегодня», вне утверждённых ночей: что посмотрел?</h2>${[...new Set(todayFilms)].map((f) => `<div class="film"><div class="fwrap">${posterHtml(f.poster)}<div class="ftitle">${filmLine(f)}</div></div><div class="row"><button class="mini on" data-a="${on(() => status(f, 'watched'))}">Посмотрел</button><button class="mini" data-a="${on(() => status(f, 'dropped'))}">Бросил</button></div></div>`).join('')}</section>` : '';
   const cards = list.map((f) => {
     const paths = ui.files.get(f.key) || [];
@@ -197,8 +241,9 @@ function morning() {
   }).join('');
   const night = typeof nightMorning === 'function' ? nightMorning() : '';
   const tasks = cards ? `<div class="grid wide">${cards}</div>` : '';
-  const empty = !cards && !night && !today ? '<div class="card sub">Задач нет.</div>' : '';
-  return `<div class="head"><div><h1>Утренний разбор</h1><div class="sub">Задача на перенос закроется сама, когда файла не останется ни в одной папке.</div></div></div>${tasks}${night}${today}${empty}`;
+  const suggestions = list.some(f => f.pending) ? '' : morningSuggestions();
+  const empty = !suggestions && !cards && !night && !today ? '<div class="card sub">Задач нет.</div>' : '';
+  return `<div class="head"><div><h1>Утренний разбор</h1><div class="sub">Задача на перенос закроется сама, когда файла не останется ни в одной папке.</div></div></div>${tasks}${suggestions}${night}${today}${empty}`;
 }
 
 function isNear(key) { return (ui.state.near || []).some(e=>e.ids.includes(key)); }
@@ -561,9 +606,9 @@ async function openDirector(id) {
   const d = ui.state.directors[id];
   return d.marked ? openNext(id) : openMarkup(id);
 }
-async function openMarkup(id) {
+async function openMarkup(id, type = 'markup') {
   ui.modal = { type: 'loading', title: 'Загружаю фильмографию' }; render();
-  try { ui.modal = { type: 'markup', dir: id, films: await call('filmography', id) }; await refresh(); } catch (e) { ui.modal = null; render(); }
+  try { ui.modal = { type, dir: id, films: await call('filmography', id) }; await refresh(); } catch (e) { ui.modal = null; render(); }
 }
 async function openNext(id) {
   ui.modal = { type: 'loading', title: 'Загружаю фильмографию' }; render();
@@ -607,6 +652,16 @@ function modal() {
     })}">${m.entryId!=null?'Только учитывать на диске':m.near?'Оставить на потом':'Отложить'}</button>`;
   }
   if (m.type === 'loading') { title = m.title; body = '<div class="sub">Подожди немного.</div>'; }
+  if (m.type === 'morning-films') {
+    title = `Фильмография · ${directorLabel(m.dir)}`;
+    const films = Object.values(ui.state.films).filter(f => f.dir === m.dir && availableForMorning(f))
+      .sort((a,b) => (b.year || 0) - (a.year || 0));
+    const rows = films.map(f => `<div class="film"><div class="fwrap">${posterHtml(f.poster)}
+      <div><div class="ftitle">${filmLine(f)}</div><div class="fmeta">${filmMeta(f)}</div></div></div>
+      ${isNear(f.key) ? nearFilmTag(f) : `<button class="mini ${f.wish ? 'on' : ''}" aria-pressed="${!!f.wish}" data-a="${on(() => doState('setWish', f.key, !f.wish))}">${f.wish ? 'Убрать из «Хочу»' : 'Хочу посмотреть'}</button>`}</div>`).join('');
+    body = `<div class="list">${rows || '<div class="sub">Других фильмов для выбора пока нет.</div>'}</div>
+      <button class="btn" data-a="${on(() => openMarkup(m.dir))}">Вся фильмография и разметка</button>`;
+  }
   if (m.type === 'markup') {
     const d = ui.state.directors[m.dir];
     title = `Разметка: ${d.name}`;

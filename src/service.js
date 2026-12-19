@@ -642,7 +642,24 @@ class Service {
     return this.state;
   }
   toggleRewatch(key) { const f = this.mustFilm(key); f.rewatch = !f.rewatch; this.save(); return this.state; }
-  finishReview(key) { this.mustFilm(key).pending = false; this.save(); return this.state; }
+  finishReview(key) {
+    const f = this.mustFilm(key);
+    if (!f.pending) return this.state;
+    f.pending = false;
+    const previous = this.state.morningPicks;
+    const batch = previous?.collecting ? previous : {};
+    const keys = batch.keys || [];
+    if (f.status === 'watched' && !keys.includes(key)) keys.push(key);
+    this.state.morningPicks = { ...batch, keys, collecting: Object.values(this.state.films).some(x => x.pending) };
+    this.save();
+    return this.state;
+  }
+
+  dismissMorningPicks() {
+    delete this.state.morningPicks;
+    this.save();
+    return this.state;
+  }
   setTitle(key, title) { const f = this.mustFilm(key); f.userTitle = String(title || '').trim() || null; f.titleSource = f.userTitle ? 'manual' : null; this.save(); return this.state; }
   setDirectorName(id, name, surname) {
     const d = this.state.directors[id];

@@ -1493,3 +1493,29 @@ test('сообщение переименования экранирует пу�
   assert.match(html,/&lt;source&gt;/);assert.match(html,/&lt;target&gt;/);assert.doesNotMatch(html,/<b>фильм/);
   assert.match(r.run("renameFailure({from:'Фильм',why:'имя занято'})"),/Фильм: имя занято/);
 });
+
+test('утро: оценки, повтор режиссёра, фильтрация, подсчёт и переход к выбору без изменения очереди',async()=>{
+  const state={near:[],directors:{1:{name:'А'},2:{name:'Б <имя>',filmographyLoaded:true,marked:true},3:{name:'В',banned:true}},
+    films:{},morningPicks:{nightId:'n'},nights:[{id:'n',slots:[]}]};
+  for(const [key,dir,result,rating] of [['a',1,'watched',7],['b',2,'watched',9],['c',2,'watched',8],['d',1,'skipped'],['e',1,'dropped'],['f',3,'watched']]){
+    state.films[key]={key,dir,status:result,userTitle:key};
+    state.nights[0].slots.push({key,result,rating});
+  }
+  state.films.g={key:'g',dir:2,status:'queue',userTitle:'Следующий'};
+  const calls=[];
+  const r=orphanRenderer((method,...args)=>{calls.push([method,...args]);return state;});
+  r.run('ui.state='+JSON.stringify(state));
+  const html=r.run('morningSuggestions()');
+  assert.ok(html.indexOf('Б &lt;имя&gt;')<html.indexOf('«a»'));
+  assert.match(html,/«b», «c»/);
+  assert.doesNotMatch(html,/«[def]»/);
+  assert.equal(html.match(/Ещё не просмотрено: 1/g).length,1);
+  await r.run('actions.'+html.match(/data-a="(a\d+)">Выбрать фильм/)[1]+'()');
+  assert.deepEqual(calls[0],['filmography',2]);
+  const modal=r.run('modal()');
+  assert.match(modal,/Следующий/);
+  await r.run('actions.'+modal.match(/data-a="(a\d+)">Хочу посмотреть/)[1]+'()');
+  assert.deepEqual(calls.at(-1),['setWish','g',true]);
+  assert.equal(r.run("ui.state.films.g.status='nointerest';morningSuggestions().includes('«b»')"),false);
+  assert.equal(r.run("ui.state.films.a.pending=true;ui.files=new Map();morning().includes('Что посмотрим дальше?')"),false);
+});

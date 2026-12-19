@@ -92,6 +92,7 @@ const correctionMethods={
 
       delete corrected.correctionReview;
       mapNear(next.near,key,newKey);
+      if(next.morningPicks?.keys)next.morningPicks.keys=[...new Set(next.morningPicks.keys.map(k=>k===key?newKey:k))];
       mapConfig(next.nightDraft,key,newKey);
       for(const template of next.nightTemplates||[])mapConfig(template.config,key,newKey);
       for(const night of next.nights||[]){mapSlots(night.slots,key,newKey);mapConfig(night.config,key,newKey);for(const revision of night.revisions||[]){mapSlots(revision.slots,key,newKey);mapConfig(revision.config,key,newKey);}}
