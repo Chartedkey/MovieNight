@@ -801,6 +801,19 @@ class Service {
   }
 
   async addFilm(tmdbId, options = {}) {
+    if (options.fromMorning) {
+      const film = this.mustFilm(filmKey(tmdbId));
+      if (!['candidate', 'disk', 'reserve', 'queue'].includes(film.status)) {
+        throw new Error('Статус фильма изменился. Открой фильмографию заново.');
+      }
+      if (film.status !== 'queue') {
+        this.enqueueFilm(film, options);
+        film.wish = false;
+        this.afterQueueChange(film.dir);
+        this.save();
+      }
+      return { state: this.state, film };
+    }
     const f = this.state.films[filmKey(tmdbId)] || this.ensureFilm(await this.detail(tmdbId), { status: 'disk' });
     if (options.near && ['watched', 'dropped'].includes(f.status)) throw new Error('Сначала верни фильм в очередь или разреши пересмотр.');
     if (['candidate', 'disk', 'reserve'].includes(f.status) || (options.near && ['nointerest','notfound'].includes(f.status))) this.enqueueFilm(f, options);

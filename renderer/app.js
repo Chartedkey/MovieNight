@@ -405,13 +405,20 @@ async function requestQueueAdd(tmdbId, entryId = null, near = false) {
   if (!q) { say('Не удалось определить режиссёра. Попробуй загрузить сведения ещё раз.'); return; }
   const f = ui.state.films[`m${tmdbId}`];
   if (q.films.length >= 3 && (!f || f.status !== 'queue')) {
-    ui.modal = { type: 'queue', tmdbId, entryId, near };
+    ui.modal = { type: 'queue', tmdbId, entryId, near, returnTo: ui.modal?.type === 'morning-films' ? ui.modal : null };
     render();
     return;
   }
   await applyQueueAdd(tmdbId, entryId, { near });
 }
 async function applyQueueAdd(tmdbId, entryId, options = {}) {
+  const morning = ui.modal?.type === 'morning-films' ? ui.modal : ui.modal?.returnTo;
+  if (morning) {
+    await doState('addFilm', tmdbId, { ...options, fromMorning: true });
+    ui.modal = morning;
+    render();
+    return;
+  }
   if (entryId != null) await doState('addEntryFilm', entryId, tmdbId, 'queue', options);
   else await doState('addFilm', tmdbId, options);
   ui.modal = null;
@@ -624,7 +631,7 @@ function modal() {
   const m = ui.modal;
   if (!m) return '';
   if (m.type.startsWith('director-names')) return directorNamesModal();
-  const close = `<button class="mini" data-a="${on(() => { ui.modal = null; render(); })}">Закрыть</button>`;
+  const close = `<button class="mini" data-a="${on(() => { ui.modal = m.returnTo || null; render(); })}">Закрыть</button>`;
   let body = '';
   let title = '';
   if (m.type === 'rename-select-all') {
@@ -648,7 +655,7 @@ function modal() {
     title = 'Очередь режиссёра заполнена';
     body = `${queueContext(m.tmdbId)}<div class="row"><button class="btn primary" data-a="${on(() => applyQueueAdd(m.tmdbId, m.entryId, { allowExtra: true, near: m.near }))}">Добавить ещё одним (${q.films.length + 1}-м)</button></div><h3>Или заменить фильм в очереди</h3><div class="sub">Заменённый фильм останется учтённым. Его файлы, оценки и отметки сохранятся.</div><div class="list">${q.films.map((f) => `<div class="film"><div class="ftitle">${esc(titleOf(f))}</div><button class="mini" data-a="${on(() => applyQueueAdd(m.tmdbId, m.entryId, { replaceKey: f.key, near: m.near }))}">Заменить этот</button></div>`).join('')}</div><button class="btn ghost" data-a="${on(async () => {
       if (m.entryId != null) await doState('addEntryFilm', m.entryId, m.tmdbId, 'disk');
-      ui.modal = null; render();
+      ui.modal = m.returnTo || null; render();
     })}">${m.entryId!=null?'Только учитывать на диске':m.near?'Оставить на потом':'Отложить'}</button>`;
   }
   if (m.type === 'loading') { title = m.title; body = '<div class="sub">Подожди немного.</div>'; }
@@ -658,7 +665,8 @@ function modal() {
       .sort((a,b) => (b.year || 0) - (a.year || 0));
     const rows = films.map(f => `<div class="film"><div class="fwrap">${posterHtml(f.poster)}
       <div><div class="ftitle">${filmLine(f)}</div><div class="fmeta">${filmMeta(f)}</div></div></div>
-      ${isNear(f.key) ? nearFilmTag(f) : `<button class="mini ${f.wish ? 'on' : ''}" aria-pressed="${!!f.wish}" data-a="${on(() => doState('setWish', f.key, !f.wish))}">${f.wish ? 'Убрать из «Хочу»' : 'Хочу посмотреть'}</button>`}</div>`).join('');
+      <div class="row">${nearFilmTag(f)}${f.status === 'queue' ? '<span class="tag gold">В библиотеке</span>'
+        : `<button class="mini" data-a="${on(() => requestQueueAdd(f.tmdbId))}">${f.wish ? 'Из «Хочу» в библиотеку' : 'В библиотеку'}</button>`}</div></div>`).join('');
     body = `<div class="list">${rows || '<div class="sub">Других фильмов для выбора пока нет.</div>'}</div>
       <button class="btn" data-a="${on(() => openMarkup(m.dir))}">Вся фильмография и разметка</button>`;
   }

@@ -1494,14 +1494,14 @@ test('сообщение переименования экранирует пу�
   assert.match(r.run("renameFailure({from:'Фильм',why:'имя занято'})"),/Фильм: имя занято/);
 });
 
-test('утро: оценки, повтор режиссёра, фильтрация, подсчёт и переход к выбору без изменения очереди',async()=>{
+test('утро: оценки, повтор режиссёра, фильтрация, подсчёт и добавление в библиотеку',async()=>{
   const state={near:[],directors:{1:{name:'А'},2:{name:'Б <имя>',filmographyLoaded:true,marked:true},3:{name:'В',banned:true}},
     films:{},morningPicks:{nightId:'n'},nights:[{id:'n',slots:[]}]};
   for(const [key,dir,result,rating] of [['a',1,'watched',7],['b',2,'watched',9],['c',2,'watched',8],['d',1,'skipped'],['e',1,'dropped'],['f',3,'watched']]){
     state.films[key]={key,dir,status:result,userTitle:key};
     state.nights[0].slots.push({key,result,rating});
   }
-  state.films.g={key:'g',dir:2,status:'queue',userTitle:'Следующий'};
+  state.films.m7={key:'m7',tmdbId:7,dir:2,status:'candidate',userTitle:'Следующий'};
   const calls=[];
   const r=orphanRenderer((method,...args)=>{calls.push([method,...args]);return state;});
   r.run('ui.state='+JSON.stringify(state));
@@ -1514,8 +1514,63 @@ test('утро: оценки, повтор режиссёра, фильтрац�
   assert.deepEqual(calls[0],['filmography',2]);
   const modal=r.run('modal()');
   assert.match(modal,/Следующий/);
-  await r.run('actions.'+modal.match(/data-a="(a\d+)">Хочу посмотреть/)[1]+'()');
-  assert.deepEqual(calls.at(-1),['setWish','g',true]);
-  assert.equal(r.run("ui.state.films.g.status='nointerest';morningSuggestions().includes('«b»')"),false);
+  await r.run('actions.'+modal.match(/data-a="(a\d+)">В библиотеку/)[1]+'()');
+  assert.deepEqual(calls.at(-1),['addFilm',7,{near:false,fromMorning:true}]);
+  assert.equal(r.run("ui.state.films.m7.status='nointerest';morningSuggestions().includes('«b»')"),false);
   assert.equal(r.run("ui.state.films.a.pending=true;ui.files=new Map();morning().includes('Что посмотрим дальше?')"),false);
+});
+
+test('утро: выбор из желаний сохраняется в карточке режиссёра после перезапуска', async () => {
+  const s = svc({
+    m1: film(1,'Первый',1990),
+    m2: film(2,'Генри и Джун',1990,{status:'candidate',wish:true}),
+    m3: film(3,'Другой',1992,{status:'disk',wish:true}),
+    m4: film(4,'Посмотрел',1993,{status:'watched'}),
+  });
+  s.state.directors[1].needsChoice=true;
+  s.state.near=[{key:'n1',ids:['m1']}];
+  await s.addFilm(2,{fromMorning:true});
+  const restored = new Service({dir:s.dir});
+  const {films,directors,near}=restored.state;
+  assert.equal(films.m2.status,'queue');
+  assert.equal(films.m2.queueChosen,true);
+  assert.equal(films.m2.wish,false);
+  assert.equal(films.m3.wish,true);
+  assert.equal(directors[1].needsChoice,false);
+  assert.deepEqual(near,[{key:'n1',ids:['m1']}]);
+  await assert.rejects(s.addFilm(4,{fromMorning:true}),/Статус/);
+  const r=orphanRenderer(()=>{});
+  r.run('ui.state='+JSON.stringify(restored.state)+';ui.files=new Map()');
+  assert.match(r.run('library()'),/Генри и Джун/);
+  assert.doesNotMatch(r.run('wishlist()'),/Генри и Джун/);
+});
+
+test('утро: полная очередь допускает отмену, замену и явное добавление сверх лимита',async()=>{
+  const s=svc({
+    m1:film(1,'Первый',1990),m2:film(2,'Второй',1991),m3:film(3,'Третий',1992),
+    m4:film(4,'Из запаса',1993,{status:'reserve',wish:true}),
+    m5:film(5,'На диске',1994,{status:'disk'}),
+  });
+  const r=orphanRenderer((method,...args)=>s[method](...args));
+  r.run('ui.state='+JSON.stringify(s.state)+";ui.modal={type:'morning-films',dir:1}");
+  const click=async label=>{
+    const button=r.run('modal()').split('<button ').find(b=>b.includes('>'+label+'</button>'));
+    assert.ok(button,label);
+    await r.run('actions.'+button.match(/data-a="(a\d+)"/)[1]+'()');
+  };
+  const before=structuredClone(s.state);
+  await assert.rejects(s.addFilm(4,{fromMorning:true}),/3 фильма/);
+  await click('Из «Хочу» в библиотеку');
+  await click('Отложить');
+  assert.deepStrictEqual(s.state,before);
+  await click('Из «Хочу» в библиотеку');
+  await click('Заменить этот');
+  assert.equal(s.state.films.m1.status,'disk');
+  assert.equal(s.state.films.m4.status,'queue');
+  assert.equal(s.state.films.m4.wish,false);
+  await click('В библиотеку');
+  await click('Добавить ещё одним (4-м)');
+  assert.equal(s.queueCount(1),4);
+  assert.equal(r.run('ui.modal.type'),'morning-films');
+  assert.equal(r.run('modal()').match(/В библиотеке/g).length,4);
 });
