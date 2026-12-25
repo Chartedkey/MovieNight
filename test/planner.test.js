@@ -343,3 +343,36 @@ test('отдельные оценки объединяются до конца �
   r.setFilmStatus('m4','watched');r.finishReview('m4');
   assert.deepEqual(r.state.morningPicks.keys,['m4']);
 });
+
+test('пересборка меняет весь свободный состав даже при сильных предпочтениях',()=>{
+  const s=state(),c=config();
+  s.near.push({key:'n4',ids:['m4']});
+  for(const f of Object.values(s.films)){
+    f.wish=f.dir<=4;
+    s.files[f.key]={...s.files.a,id:f.key,path:'/films/'+f.key+'.mkv',filmKey:f.key};
+  }
+  const variants=new Set();
+  for(let seed=1;seed<=20;seed++){
+    variants.add(P.generate(s,c,{seed}).rows.map(f=>f.key).sort().join(','));
+  }
+  assert.ok(variants.size>1);
+  const first=P.generate(s,c,{seed:1});
+  const next=P.generate(s,first.config,{seed:2});
+  assert.equal(next.ok,true);
+  assert.equal(new Set([...first.rows,...next.rows].map(f=>f.key)).size,8);
+  assert.deepEqual(next.config.rejectedFilms||[],[]);
+  assert.deepEqual(next.errors,[]);
+});
+
+test('пересборка сохраняет закрепление и возвращает только необходимые повторы',()=>{
+  const s=state(),c=config(3);
+  c.source='near';c.slots[0].film='m1';c.slots[0].locked=true;
+  const first=P.generate(s,c);
+  s.near.push({key:'n4',ids:['m4']});
+  const next=P.generate(s,first.config);
+  assert.equal(next.config.slots[0].film,'m1');
+  assert.ok(next.rows.some(f=>f.key==='m4'));
+  assert.deepEqual(next.errors,[]);
+  s.near.pop();
+  assert.equal(P.generate(s,first.config).ok,true);
+});

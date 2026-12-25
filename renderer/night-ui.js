@@ -19,7 +19,7 @@ function nDiagnostics(index,analysis=null){
   const labels={attention:'Не учитывать внимание',weight:'Не учитывать нагрузку',genre:'Любой жанр',region:'Любой кинематограф',country:'Любая страна',geography:'Любые страна и кинематограф'};
   return `<div class="notice"><div>Подходящих фильмов нет. После выбора источника и режиссёров осталось: ${d.scope}.</div><ul>${d.reasons.map(r=>`<li>${esc(r.label)}: ${r.count}</li>`).join('')}</ul>${d.reasons.length>1?'<div class="sub">Один фильм может не подходить по нескольким причинам.</div>':''}<div class="row">${Object.keys(d.fixable).filter(f=>labels[f]).map(f=>`<button class="mini" ${ui.nightBusy?'disabled':''} data-a="${on(()=>nRemoveFilter(index,f))}">${labels[f]} (вариантов: ${d.fixable[f]})</button>`).join('')}<button class="mini" data-a="${on(()=>{ui.modal={type:'night-characters',index,query:''};render();})}">Расставить отметки для этого места</button></div></div>`;
 }
-async function nGenerate(index=null){if(ui.nightBusy)return;ui.nightBusy=true;render();try{await (ui.nightSaving||Promise.resolve()).catch(()=>{});const r=await call('generateNight',nConfig(),{replace:index,seed:++ui.nightSeed|| (ui.nightSeed=1)});ui.state=r.state;ui.nightEdit=r.config;if(r.ok){ui.nightMessage=null;}else ui.nightMessage=r.message;}finally{ui.nightBusy=false;render();}}
+async function nGenerate(index=null){if(ui.nightBusy)return;ui.nightBusy=true;render();try{await (ui.nightSaving||Promise.resolve()).catch(()=>{});const r=await call('generateNight',nConfig(),{replace:index});ui.state=r.state;ui.nightEdit=r.config;if(r.ok){ui.nightMessage=null;}else ui.nightMessage=r.message;}finally{ui.nightBusy=false;render();}}
 async function nReset() {
   if (ui.nightBusy || ui.nightResetting || ui.nightApproving) return;
   ui.nightResetting = true; render();
@@ -27,7 +27,7 @@ async function nReset() {
     await (ui.nightSaving || Promise.resolve()).catch(()=>{});
     ui.state = await call('resetNightDraft');
     ui.nightEdit = JSON.parse(JSON.stringify(ui.state.nightDraft));
-    ui.nightEditing = null; ui.nightMessage = null; ui.nightSeed = 0; ui.modal = null;
+    ui.nightEditing = null; ui.nightMessage = null; ui.modal = null;
   } finally { ui.nightResetting = false; render(); }
 }
 async function nRemoveNight(nid) {

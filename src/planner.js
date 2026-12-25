@@ -13,6 +13,7 @@
   for(const [name,code] of Object.entries({'сша':'US','россия':'RU','российская федерация':'RU','ссср':'SU','soviet union':'SU','south korea':'KR','north korea':'KP','czechoslovakia':'CS','чехословакия':'CS','yugoslavia':'YU','югославия':'YU'}))names.set(name,code);
   for(const lang of ['ru','en']){const display=new Intl.DisplayNames([lang],{type:'region'});for(let a=65;a<=90;a++)for(let b=65;b<=90;b++){const code=String.fromCharCode(a,b);const name=display.of(code);if(name&&name!==code&&!names.has(name.toLowerCase()))names.set(name.toLowerCase(),code);}}
   REGIONS.europe.push('SU','CS','YU');REGIONS.asia.push('SU');
+  const DISK_BONUS=100;
   const within = (file,dir) => {const p=String(file||'').replace(/\\/g,'/').toLowerCase(),d=String(dir||'').replace(/\\/g,'/').replace(/\/$/,'').toLowerCase();return !!d&&(p===d||p.startsWith(d+'/'));};
   const codeOf = x => names.get(String(x||'').toLowerCase()) || String(x||'');
   const title = f => f.userTitle || f.tmdbTitle || f.originalTitle || 'Без названия';
@@ -102,7 +103,7 @@
         return [];
       }
       const reasons=filmReasons(state,f,isNear,copies,healthy);
-      return [{key:f.key,runtime,available:!!healthy.length,copies:copies.map(e=>e.id),near:isNear,dirs:(f.directorIds?.length?f.directorIds:[f.dir]).filter(d=>d!==null&&d!==undefined),reasons,score:(healthy.length?100:0)+(f.status==='queue'?18:0)+(c.source==='nearfirst'&&isNear?32:0)+(f.wish?12:0)}];
+      return [{key:f.key,runtime,available:!!healthy.length,copies:copies.map(e=>e.id),near:isNear,dirs:(f.directorIds?.length?f.directorIds:[f.dir]).filter(d=>d!==null&&d!==undefined),reasons,score:(healthy.length?DISK_BONUS:0)+(f.status==='queue'?18:0)+(c.source==='nearfirst'&&isNear?32:0)+(f.wish?12:0)}];
     });
     return {rows,total,scope,base,excluded,fixable};
   }
@@ -125,14 +126,28 @@
     if(c.source==='mix'&&rows.length===c.count&&rows.filter(f=>f.near).length!==c.nearCount)errors.push('Не выполнена пропорция источников.');
     return {errors:[...new Set(errors)],total:time,unknownRuntime:rows.some(f=>!f.runtime),rows};
   }
-  function generate(state,input,{replace=null,seed=0,maxNodes=100000,timeBudgetMs=700}={}) {
+  function generate(state,input,{replace=null,seed=Math.random()*2**32,maxNodes=100000,timeBudgetMs=700}={}) {
     const c=validate(JSON.parse(JSON.stringify(input)));
     if(replace!==null&&(!Number.isInteger(replace)||replace<0||replace>=c.count||c.slots[replace].locked))throw Error('Сначала открепи место для замены.');
     const rejected=new Set(c.rejectedFilms||[]);
     if(replace!==null&&c.slots[replace].film){rejected.add(c.slots[replace].film);c.rejectedFilms=[...rejected];}
+    const previous=new Set(c.slots.filter(s=>!s.locked&&s.film).map(s=>s.film));
+    // Seeded draws keep a run reproducible without tying the order to TMDB IDs.
+    let rng=seed>>>0;
+    function rank(f){
+      rng=(Math.imul(1664525,rng)+1013904223)>>>0;
+      const draw=rng/2**32;
+      if(replace!==null)return f.score+draw;
+      // Weighted sampling within each availability tier. Every film can win.
+      const disk=f.available?DISK_BONUS:0;
+      const weight=2**((f.score-disk)/16);
+      // One extra repeat costs more than all other ranks combined (< 2 per slot).
+      return Number(f.available)+draw**(1/weight)-(previous.has(f.key)?2*c.count:0);
+    }
     const pools=c.slots.map((s,i)=>{
       const keep=s.locked||replace!==null&&i!==replace;
-      const all=candidates(state,c,s);return all.filter(f=>keep?f.key===s.film:!rejected.has(f.key)).map(f=>({...f,rank:f.score+((Number(String(f.key).replace(/\D/g,''))||0)*31+seed*17+i*7)%29/10})).sort((a,b)=>b.rank-a.rank);
+      return candidates(state,c,s).filter(f=>keep?f.key===s.film:!rejected.has(f.key))
+        .map(f=>({...f,rank:rank(f)})).sort((a,b)=>b.rank-a.rank);
     });
     const empty=pools.findIndex(p=>!p.length);
     if(empty>=0){
@@ -155,14 +170,15 @@
     const dfs=(depth,time,score,used,dirs,groups,near)=>{
       if(++nodes>Math.min(maxNodes,1000000)||Date.now()>deadline){bounded=true;return;}
       if(depth===order.length){if(c.source==='mix'&&near!==c.nearCount)return;if(score>bestScore){bestScore=score;best=chosen.slice();}return;}
-      const i=order[depth];for(const f of pools[i]){
+      const i=order[depth],remaining=order.slice(depth+1);
+      const upper=remaining.reduce((sum,j)=>sum+pools[j][0].rank,0);
+      for(const f of pools[i]){
+        if(score+f.rank+upper<=bestScore)break;
         if(Date.now()>deadline){bounded=true;return;}
         if(used.has(f.key)||!c.repeat&&f.dirs.some(d=>dirs.has(d)))continue;
         const gs=(state.near||[]).filter(e=>e.ids.length>1&&e.ids.includes(f.key)).map(e=>e.key);if(gs.some(g=>groups.has(g)))continue;
         const t=time+f.runtime+(depth?c.pause:0),n=near+Number(f.near);if(c.limit&&t>c.limit)continue;if(c.source==='mix'&&(n>c.nearCount||n+c.count-depth-1<c.nearCount))continue;
-        const remaining=order.slice(depth+1);if(c.limit&&t+remaining.reduce((sum,j)=>sum+minima[j]+c.pause,0)>c.limit)continue;
-        // Upper bound prunes only scores, never relaxes user constraints.
-        if(score+f.rank+remaining.reduce((sum,j)=>sum+pools[j][0].rank,0)<=bestScore)continue;
+        if(c.limit&&t+remaining.reduce((sum,j)=>sum+minima[j]+c.pause,0)>c.limit)continue;
         chosen[i]=f.key;dfs(depth+1,t,score+f.rank,new Set([...used,f.key]),new Set([...dirs,...f.dirs]),new Set([...groups,...gs]),n);
       }
     };
