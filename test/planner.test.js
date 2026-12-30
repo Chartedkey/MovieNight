@@ -376,3 +376,125 @@ test('пересборка сохраняет закрепление и возв
   s.near.pop();
   assert.equal(P.generate(s,first.config).ok,true);
 });
+
+test('обязательные фильмы занимают совместимые места, пересборка меняет остальные',()=>{
+  const s=state(),c=config();
+  c.requiredFilms=['m1','m2'];
+  c.source='mix';c.nearCount=2;
+  c.slots[2].director='1';
+  c.slots[0].film='m5';c.slots[0].locked=true;
+  const r=P.generate(s,c,{seed:12});
+  assert.equal(r.ok,true,r.message);
+  assert.deepEqual(r.errors,[]);
+  assert.equal(r.rows[0].key,'m5');
+  assert.equal(r.rows[2].key,'m1');
+  assert.ok(r.rows.some(f=>f.key==='m2'));
+  assert.equal(r.rows.filter(f=>f.near).length,2);
+  const next=P.generate(s,r.config,{seed:13});
+  assert.equal(next.ok,true);
+  assert.deepEqual(next.errors,[]);
+  assert.equal(new Set([...r.rows,...next.rows].map(f=>f.key)).size,5);
+  assert.throws(()=>P.generate(s,next.config,{replace:2}),/обязательных/);
+  const free=next.rows.findIndex(f=>!['m1','m2','m5'].includes(f.key));
+  const swap=P.generate(s,next.config,{replace:free});
+  assert.equal(swap.ok,true);
+  next.rows.forEach((f,i)=>assert.equal(swap.rows[i].key===f.key,i!==free));
+});
+
+test('порядок всей ночи учитывает нагрузку, внимание, длительность и закрепления',()=>{
+  const s=state(),c=config();
+  c.requiredFilms=['m1','m2','m3','m4'];
+  for(const [mode,expected] of Object.entries({ascending:[1,1,0,0],descending:[0,0,1,1],alternate:[1,0,1,0]})){
+    c.sequence=mode;
+    for(let seed=0;seed<12;seed++){
+      const r=P.generate(s,c,{seed});
+      assert.deepEqual(r.rows.map(f=>s.films[f.key].dir%2),expected,mode);
+    }
+  }
+  c.sequence='random';
+  const orders=new Set(Array.from({length:10},(_,seed)=>P.generate(s,c,{seed}).rows.map(f=>f.key).join()));
+  assert.ok(orders.size>1);
+  c.sequence='auto';
+  s.films.m1.nightTags.attention='focused';
+  s.films.m4.runtime=100;
+  assert.deepEqual(P.generate(s,c).rows.map(f=>f.key),['m1','m4','m2','m3']);
+  c.slots[3].film='m1';c.slots[3].locked=true;
+  c.slots[0].country='JP';
+  const r=P.generate(s,c);
+  assert.deepEqual(r.rows.map(f=>f.key),['m3','m4','m2','m1']);
+});
+
+test('обязательные фильмы не обходят фильтры, отказы и общие ограничения',()=>{
+  const s=state(),c=config(2);
+  c.requiredFilms=['m1','m2'];
+  function failure(pattern){
+    const before=structuredClone(c),r=P.generate(s,c);
+    assert.equal(r.ok,false);assert.match(r.message,pattern);
+    assert.deepEqual(c,before);assert.deepEqual(r.config,before);
+  }
+  c.requiredFilms.push('m3');failure(/больше/);c.requiredFilms.pop();
+  c.rejectedFilms=['m1'];failure(/отклонён/);c.rejectedFilms=[];
+  c.source='mix';c.nearCount=1;failure(/пропорцию/);c.source='all';
+  c.limit=180;failure(/190/);c.limit=480;
+  c.slots[0].director='3';failure(/одни и те же места/);
+  c.slots[1].director='3';failure(/нет подходящего места/);
+  c.slots=[P.slot(),P.slot()];
+  s.films.m1.directorIds=[1,2];failure(/режиссёра/);c.repeat=true;
+  s.near=[{key:'or',ids:['m1','m2']}];failure(/или/);
+  c.requiredFilms=['m1','m1'];assert.throws(()=>P.validate(c),/обязательных/);
+  c.requiredFilms=[];c.sequence='unknown';assert.throws(()=>P.validate(c),/порядок/);
+});
+
+test('черновик, шаблон, утверждение и сброс учитывают обязательный состав',()=>{
+  const s=svc(),c=config(2);c.sequence='descending';c.requiredFilms=['m3'];
+  c.slots[0].film='m1';c.slots[1].film='m2';
+  assert.throws(()=>s.approveNight(c,'2026-12-26'),/обязательный/);
+  s.saveNightDraft(c);s.saveNightTemplate('Порядок',c);
+  const restored=new Service({dir:s.dir});
+  assert.deepEqual(restored.state.nightDraft.requiredFilms,['m3']);
+  const template=restored.state.nightTemplates[0].config;
+  assert.equal(template.requiredFilms,undefined);assert.equal(template.sequence,'descending');
+  const r=restored.generateNight(c);
+  const id=restored.approveNight(r.config,'2026-12-26').nightId;
+  assert.throws(()=>restored.reviseNight(id,c),/обязательный/);
+  restored.resetNightDraft();
+  assert.equal(restored.state.nightDraft.requiredFilms,undefined);
+  assert.deepEqual(restored.state.nights[0].config.requiredFilms,['m3']);
+});
+
+test('обязательные фильмы через поиск и карточку места',async()=>{
+  const s=svc(),r=nightRenderer(s);
+  await r.click(r.html('night()'),'Добавить фильм');
+  r.ui.modal.query='Фильм 2 2001';
+  await r.click(r.html('nightModal()'),'Добавить в ночь');
+  assert.deepEqual(s.state.nightDraft.requiredFilms,['m2']);
+  await r.click(r.html('nightModal()'),'Готово');
+  await r.click(r.html('night()'),'Подобрать / пересобрать свободные');
+  const first=s.state.nightDraft.slots.find(slot=>slot.film!=='m2').film;
+  await r.click(r.html('night()'),'Оставить в ночи');
+  assert.deepEqual(s.state.nightDraft.requiredFilms,['m2',first]);
+  await r.click(r.html('night()'),'Убрать из обязательных');
+  assert.deepEqual(s.state.nightDraft.requiredFilms,[first]);
+});
+
+test('одиночная замена учитывает новый обязательный фильм и отказы',()=>{
+  const s=state(),c=config(2);
+  c.slots[0].film='m1';c.slots[1].film='m2';
+  c.requiredFilms=['m8'];
+  const r=P.generate(s,c,{replace:0});
+  assert.equal(r.ok,true);
+  assert.deepEqual(r.rows.map(f=>f.key),['m8','m2']);
+  assert.deepEqual(r.config.rejectedFilms,['m1']);
+});
+
+test('три обязательных фильма дополняются четвёртым с учётом времени и отказов',()=>{
+  const s=state(),c=config();
+  c.requiredFilms=['m1','m2','m3'];c.limit=388;
+  c.rejectedFilms=['m4'];
+  const result=P.generate(s,c);
+  assert.equal(result.ok,true);
+  assert.equal(result.total,388);
+  assert.deepEqual(result.rows.map(f=>f.key).sort(),['m1','m2','m3','m5']);
+  c.limit--;
+  assert.equal(P.generate(s,c).ok,false);
+});

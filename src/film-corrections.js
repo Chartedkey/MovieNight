@@ -9,7 +9,13 @@ function idle(s){
   if(s.running||s.scanning||s.transferBusy)throw Error('Дождись завершения импорта, проверки дисков или переноса.');
   if((s.state.nightTransfers||[]).some(j=>!['completed','dismissed'].includes(j.status)))throw Error('Сначала заверши восстановление и закрой незавершённые переносы.');
 }
-function mapConfig(c,from,to){if(!c)return;for(const slot of c.slots||[])if(slot.film===from)slot.film=to;if(c.rejectedFilms)c.rejectedFilms=[...new Set(c.rejectedFilms.map(k=>k===from?to:k))];}
+function mapConfig(c,from,to){
+  if(!c)return;
+  for(const slot of c.slots||[])if(slot.film===from)slot.film=to;
+  for(const field of ['requiredFilms','rejectedFilms']){
+    if(c[field])c[field]=[...new Set(c[field].map(k=>k===from?to:k))];
+  }
+}
 function mapNear(entries,from,to){for(const e of entries||[])if(e.ids)e.ids=[...new Set(e.ids.map(k=>k===from?to:k))];}
 function mapSlots(slots,from,to){for(const slot of slots||[]){if(slot.key===from)slot.key=to;for(const saved of slot.before?.near||[])mapNear([saved.entry],from,to);}}
 const correctionMethods={

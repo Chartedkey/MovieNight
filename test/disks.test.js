@@ -1085,10 +1085,10 @@ test('обычные файлы остаются на месте, связи в�
 });
 
 test('исправление обновляет ближайшие, черновик, отказы, планы/ревизии и обратные снимки без потери истории',async t=>{
-  const s=correctionFixture(t),c={slots:[{film:'m900',locked:true}],rejectedFilms:['m900']};
+  const s=correctionFixture(t),c={slots:[{film:'m900',locked:true}],requiredFilms:['m900'],rejectedFilms:['m900']};
   s.state.nightDraft=structuredClone(c);s.state.nights=[{id:'night',date:'2026-11-01',slots:[{key:'m900',title:'Имитатор',result:'watched',before:{near:[{index:0,entry:{key:'near1',ids:['m900']}}]}}],config:structuredClone(c),revisions:[{config:structuredClone(c),slots:[{key:'m900',title:'Прежний снимок'}]}]}];
   const p=await s.previewFilmCorrection('m900',901);s.applyFilmCorrection(p.token,{confirmed:true,keepTitle:false,keepFiles:false});
-  assert.deepEqual(s.state.near[0].ids,['m901']);assert.equal(s.state.nightDraft.slots[0].film,'m901');assert.deepEqual(s.state.nightDraft.rejectedFilms,['m901']);
+  assert.deepEqual(s.state.near[0].ids,['m901']);assert.equal(s.state.nightDraft.slots[0].film,'m901');assert.deepEqual(s.state.nightDraft.rejectedFilms,['m901']);assert.deepEqual(s.state.nightDraft.requiredFilms,['m901']);
   const n=s.state.nights[0];assert.equal(n.slots[0].key,'m901');assert.equal(n.slots[0].result,'watched');assert.equal(n.date,'2026-11-01');assert.equal(n.revisions[0].slots[0].key,'m901');assert.equal(n.revisions[0].slots[0].title,'Прежний снимок');assert.deepEqual(n.slots[0].before.near[0].entry.ids,['m901']);
   assert.equal(s.state.films.m901.userTitle,null);
 });

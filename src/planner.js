@@ -27,6 +27,11 @@
     if(typeof c.repeat!=='boolean'||typeof c.rewatch!=='boolean'||typeof c.allowFilmography!=='boolean')throw Error('Некорректные переключатели.');
     if(!Array.isArray(c.slots)||c.slots.length!==c.count)throw Error('Число мест не совпадает с настройками.');
     if(!Number.isInteger(c.nearCount)||c.nearCount<0||c.nearCount>c.count)throw Error('Проверь количество из ближайших.');
+    if(c.requiredFilms!==undefined&&(!Array.isArray(c.requiredFilms)||c.requiredFilms.length>20||
+        c.requiredFilms.some(k=>typeof k!=='string'||!k)||new Set(c.requiredFilms).size!==c.requiredFilms.length))
+      throw Error('Проверь список обязательных фильмов.');
+    if(c.sequence!==undefined&&!oneOf(c.sequence,['auto','ascending','descending','alternate','random']))
+      throw Error('Проверь порядок фильмов.');
     if(c.rejectedFilms!==undefined&&(!Array.isArray(c.rejectedFilms)||c.rejectedFilms.some(k=>typeof k!=='string'||!k)))throw Error('Некорректный список отклонённых фильмов.');
     for(const s of c.slots){if(!s||typeof s.locked!=='boolean'||typeof s.country!=='string'||!(s.country==='any'||/^[A-Z]{2}$/.test(s.country))||!oneOf(s.source,['inherit','near','rest','rewatch'])||!oneOf(s.region,['any',...Object.keys(REGIONS)])||!oneOf(s.weight,['any','light','medium','heavy'])||!oneOf(s.attention,['any','easy','medium','focused'])||!(s.genre==='any'||s.genre==='crime-thriller'||s.genre==='noir'||s.genre==='neonoir'||Object.hasOwn(GENRES,s.genre)))throw Error('Проверь условия места.');}
     return c;
@@ -119,6 +124,10 @@
   function explainFilm(state,c,s,key){const d=analyzeCandidates(state,c,s,key);return d.total?d.reasons.map(r=>r.label):['Фильм больше не найден в библиотеке'];}
   function check(state,c,keys=c.slots.map(s=>s.film)) {
     validate(c);const errors=[],rows=[];if(keys.length!==c.count||keys.some(k=>!k))errors.push('Заполни все места.');
+    for(const key of c.requiredFilms||[]){
+      if(!keys.includes(key))errors.push('Добавь обязательный фильм «'+(state.films[key]?title(state.films[key]):key)+'» или пересобери ночь.');
+      if(c.rejectedFilms?.includes(key))errors.push('Верни обязательный фильм из отклонённых.');
+    }
     const used=new Set(),dirs=new Set(),groups=new Set();
     keys.forEach((k,i)=>{if(!k)return;const f=candidates(state,c,c.slots[i]).find(f=>f.key===k);if(!f){errors.push(`Место ${i+1}: ${explainFilm(state,c,c.slots[i],k).join('; ')}.`);return;}if(used.has(k))errors.push('Фильм повторяется.');used.add(k);if(!c.repeat&&f.dirs.some(d=>dirs.has(d)))errors.push('Режиссёр повторяется.');f.dirs.forEach(d=>dirs.add(d));for(const e of state.near||[]){if(e.ids.length>1&&e.ids.includes(k)){if(groups.has(e.key))errors.push('Два фильма из одной строки «или».');groups.add(e.key);}}rows.push(f);});
     const time=rows.reduce((n,f)=>n+f.runtime,0)+Math.max(0,rows.length-1)*c.pause;
@@ -126,17 +135,91 @@
     if(c.source==='mix'&&rows.length===c.count&&rows.filter(f=>f.near).length!==c.nearCount)errors.push('Не выполнена пропорция источников.');
     return {errors:[...new Set(errors)],total:time,unknownRuntime:rows.some(f=>!f.runtime),rows};
   }
+  // Augmenting paths let a more constrained film displace a flexible one.
+  function assign(items, choices){
+    const owner=new Map();
+    function place(item,seen){
+      for(const option of choices(item)){
+        if(seen.has(option))continue;
+        seen.add(option);
+        if(!owner.has(option)||place(owner.get(option),seen)){
+          owner.set(option,item);
+          return true;
+        }
+      }
+      return false;
+    }
+    return items.every(item=>place(item,new Set()))?owner:null;
+  }
+
+  function arrange(state,mode,keys,bySlot,random){
+    const levels={light:-1,medium:0,heavy:1,easy:-1,focused:1};
+    const films=keys.map((key,i)=>{
+      const tags=state.films[key].nightTags||{};
+      const weight=levels[tags.weight]??0,attention=levels[tags.attention]??0;
+      const duration=bySlot[i].get(key).runtime;
+      // Put demanding films earlier. Unmarked films get neutral scores.
+      const effort=2*attention+weight+(duration?Math.min(duration,240)/240:0.5);
+      return {key,weight,effort,draw:random()};
+    });
+    const preferences=keys.map((_,i)=>{
+      const direction=mode==='descending'||(mode==='alternate'&&i%2)?-1:1;
+      const score=f=>mode==='random'?f.draw:mode==='auto'?-f.effort:direction*f.weight;
+      return films.filter(f=>bySlot[i].has(f.key)).sort((a,b)=>score(a)-score(b)||a.draw-b.draw).map(f=>f.key);
+    });
+    // Place earlier slots last so they get first choice among feasible orders.
+    const positions=assign([...keys.keys()].reverse(),i=>preferences[i]);
+    const result=[];
+    for(const [key,i] of positions)result[i]=key;
+    return result;
+  }
+
+  function requiredConflict(state,c,required,bySlot){
+    const slots=[...bySlot.keys()],dirs=new Set(),groups=new Set();
+    let time=(c.count-1)*c.pause,near=0;
+    if(required.size>c.count)return 'Обязательных и закреплённых фильмов больше, чем мест. Увеличь число мест или убери часть фильмов.';
+    for(const key of required){
+      const name=state.films[key]?title(state.films[key]):key;
+      if(c.rejectedFilms?.includes(key))return '«'+name+'» уже отклонён. Верни фильм из отклонённых.';
+      const row=bySlot.find(pool=>pool.has(key))?.get(key);
+      if(!row){
+        const reasons=c.slots.flatMap(slot=>slot.locked?[]:explainFilm(state,c,slot,key));
+        return 'Для «'+name+'» нет подходящего места. '+([...new Set(reasons)].join(', ')||'Проверь закрепления и пересобери всю ночь.');
+      }
+      if(!c.repeat&&row.dirs.some(d=>dirs.has(d)))return '«'+name+'» повторяет режиссёра. Разреши повтор или измени выбор.';
+      row.dirs.forEach(d=>dirs.add(d));
+      for(const group of state.near||[]){
+        if(group.ids.length<2||!group.ids.includes(key))continue;
+        if(groups.has(group.key))return '«'+name+'» и другой выбранный фильм входят в одну строку «или». Оставь один из них.';
+        groups.add(group.key);
+      }
+      time+=row.runtime;
+      near+=Number(row.near);
+    }
+    if(c.limit&&time>c.limit)return 'Выбранные фильмы с перерывами требуют минимум '+time+' мин при лимите '+c.limit+' мин.';
+    if(c.source==='mix'&&(near>c.nearCount||required.size-near>c.count-c.nearCount))return 'Выбранные фильмы нарушают пропорцию источников. Измени смесь.';
+    if(!assign([...required],key=>slots.filter(i=>bySlot[i].has(key))))return 'Обязательным фильмам нужны одни и те же места. Измени фильтры мест или закрепления.';
+  }
+
   function generate(state,input,{replace=null,seed=Math.random()*2**32,maxNodes=100000,timeBudgetMs=700}={}) {
     const c=validate(JSON.parse(JSON.stringify(input)));
     if(replace!==null&&(!Number.isInteger(replace)||replace<0||replace>=c.count||c.slots[replace].locked))throw Error('Сначала открепи место для замены.');
+    const mandatory=new Set(c.requiredFilms||[]);
+    if(replace!==null&&mandatory.has(c.slots[replace].film))throw Error('Сначала убери фильм из обязательных.');
     const rejected=new Set(c.rejectedFilms||[]);
     if(replace!==null&&c.slots[replace].film){rejected.add(c.slots[replace].film);c.rejectedFilms=[...rejected];}
     const previous=new Set(c.slots.filter(s=>!s.locked&&s.film).map(s=>s.film));
     // Seeded draws keep a run reproducible without tying the order to TMDB IDs.
     let rng=seed>>>0;
-    function rank(f){
+    function random(){
       rng=(Math.imul(1664525,rng)+1013904223)>>>0;
-      const draw=rng/2**32;
+      return rng/2**32;
+    }
+    // Required candidates must sort before optional ones, including single swaps.
+    const requiredRank=replace===null?2:DISK_BONUS+100;
+    function rank(f){
+      if(mandatory.has(f.key))return requiredRank;
+      const draw=random();
       if(replace!==null)return f.score+draw;
       // Weighted sampling within each availability tier. Every film can win.
       const disk=f.available?DISK_BONUS:0;
@@ -149,6 +232,13 @@
       return candidates(state,c,s).filter(f=>keep?f.key===s.film:!rejected.has(f.key))
         .map(f=>({...f,rank:rank(f)})).sort((a,b)=>b.rank-a.rank);
     });
+    const bySlot=pools.map(pool=>new Map(pool.map(row=>[row.key,row])));
+    if(mandatory.size){
+      const required=new Set(mandatory);
+      c.slots.forEach((s,i)=>{if(s.film&&(s.locked||replace!==null&&replace!==i))required.add(s.film);});
+      const message=requiredConflict(state,c,required,bySlot);
+      if(message)return {ok:false,message,issue:{kind:'required'},config:c};
+    }
     const empty=pools.findIndex(p=>!p.length);
     if(empty>=0){
       const slot=c.slots[empty],diagnosis=analyzeCandidates(state,c,slot);
@@ -167,13 +257,28 @@
     const uniqueFilms=new Set(pools.flat().map(r=>r.key)).size,uniqueDirs=new Set(pools.flat().flatMap(r=>r.dirs)).size;
     if(uniqueFilms<c.count)return {ok:false,message:`Для ${c.count} мест найдено только ${uniqueFilms} разных подходящих фильмов. Расширь условия или сократи число мест.`,issue:{kind:'combination'},config:c};
     if(!c.repeat&&pools.flat().every(r=>r.dirs.length)&&uniqueDirs<c.count)return {ok:false,message:`Для ${c.count} мест доступны фильмы только ${uniqueDirs} режиссёров, а повтор запрещён. Разреши повтор режиссёра или измени условия.`,issue:{kind:'combination'},config:c};
+    // A mandatory film contributes once, even when it fits every remaining slot.
+    // Precompute the best possible optional scores for each suffix of the search.
+    const optionalMax=pools.map(pool=>pool.find(f=>!mandatory.has(f.key))?.rank??-Infinity);
+    const bounds=order.map((_,depth)=>{
+      const maxima=order.slice(depth+1).map(j=>optionalMax[j]).sort((a,b)=>b-a);
+      const sums=[0];
+      for(const value of maxima)sums.push(sums.at(-1)+value);
+      return sums;
+    });
     const dfs=(depth,time,score,used,dirs,groups,near)=>{
       if(++nodes>Math.min(maxNodes,1000000)||Date.now()>deadline){bounded=true;return;}
+      const pending=[...mandatory].filter(key=>!used.has(key));
+      if(pending.length>order.length-depth)return;
+      if(pending.length&&!assign(pending,key=>order.slice(depth).filter(j=>bySlot[j].has(key))))return;
       if(depth===order.length){if(c.source==='mix'&&near!==c.nearCount)return;if(score>bestScore){bestScore=score;best=chosen.slice();}return;}
       const i=order[depth],remaining=order.slice(depth+1);
-      const upper=remaining.reduce((sum,j)=>sum+pools[j][0].rank,0);
+      const upper=needed=>requiredRank*needed+bounds[depth][remaining.length-needed];
       for(const f of pools[i]){
-        if(score+f.rank+upper<=bestScore)break;
+        if(bounded)return;
+        if(mandatory.has(f.key)){
+          if(used.has(f.key)||score+f.rank+upper(pending.length-1)<=bestScore)continue;
+        }else if(pending.length>remaining.length||score+f.rank+upper(pending.length)<=bestScore)break;
         if(Date.now()>deadline){bounded=true;return;}
         if(used.has(f.key)||!c.repeat&&f.dirs.some(d=>dirs.has(d)))continue;
         const gs=(state.near||[]).filter(e=>e.ids.length>1&&e.ids.includes(f.key)).map(e=>e.key);if(gs.some(g=>groups.has(g)))continue;
@@ -187,6 +292,7 @@
       const message=bounded?'За отведённое время набор не подобран. Уточни условия или сократи число мест.':'Для отдельных мест варианты есть, но совместимый набор не найден: проверь общий лимит, повторы режиссёров, альтернативы «или» и смесь источников.';
       return {ok:false,message,issue:{kind:bounded?'budget':'combination'},config:c};
     }
+    if(replace===null)best=arrange(state,c.sequence||'auto',best,bySlot,random);
     c.slots.forEach((s,i)=>s.film=best[i]);return {ok:true,config:c,...check(state,c),bounded};
   }
   const api={GENRES,REGIONS,codeOf,fileIsAvailable,filmRuntime,filmReasons,defaults,slot,validate,candidates,analyzeCandidates,explainFilm,check,generate,title};
