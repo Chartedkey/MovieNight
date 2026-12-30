@@ -1,6 +1,6 @@
 # Movie Night: описание программы и план развития
 
-Выпущенная версия — **0.3.28**. Исправлена пересборка ночи. Прошли 267 локальных тестов, проверки на Windows и запуск с ffprobe. Публичный latest.yml указывает на 0.3.28. Размер скачанного установщика (98 249 943 байта) и SHA-512 совпали с манифестом. [Релиз](https://github.com/Chartedkey/MovieNight/releases/tag/v0.3.28) · [CI](https://github.com/Chartedkey/MovieNight/actions/runs/51794788669) · [Сборка релиза](https://github.com/Chartedkey/MovieNight/actions/runs/51794788609)
+Выпущенная версия — **0.3.29**. Добавлены обязательные фильмы и пять вариантов порядка просмотра. Прошли 274 локальных теста, [предварительная проверка Windows](https://github.com/Chartedkey/MovieNight/actions/runs/52856210030), [CI](https://github.com/Chartedkey/MovieNight/actions/runs/52856550438) и [сборка с проверкой запуска и ffprobe](https://github.com/Chartedkey/MovieNight/actions/runs/52856550427). Публичный latest.yml указывает на [релиз 0.3.29](https://github.com/Chartedkey/MovieNight/releases/tag/v0.3.29). Размер скачанного установщика (98 252 551 байт) и SHA-512 совпали с манифестом.
 
 Здесь отдельно описаны реализованные функции, ограничения и планы. Наличие функции в планах не означает, что она уже работает. При расхождении описания с кодом нужно проверить поведение и исправить документ, а не молча менять пользовательские данные.
 
